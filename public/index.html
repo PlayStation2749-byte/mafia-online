@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Мафия онлайн</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E🕵️%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+
+<section id="menu" class="screen">
+  <div class="menu-wrap">
+    <div class="menu-card">
+      <div class="logo">🕵️</div>
+      <h1>МАФИЯ</h1>
+      <p class="tagline">Онлайн-игра для компании: 4–12 игроков, роли раздаются автоматически.</p>
+
+      <label class="field">
+        <span>Ваше имя</span>
+        <input id="nameInput" maxlength="16" placeholder="Например, Алекс" autocomplete="off">
+      </label>
+
+      <button id="createBtn" class="btn primary big">Создать комнату</button>
+
+      <div class="or"><span>или войти по коду</span></div>
+
+      <div class="join-row">
+        <input id="codeInput" maxlength="4" placeholder="КОД" autocomplete="off" spellcheck="false">
+        <button id="joinBtn" class="btn">Войти</button>
+      </div>
+
+      <p id="menuError" class="error" role="alert"></p>
+    </div>
+
+    <div class="rules panel-card">
+      <h3>Как играть</h3>
+      <ol>
+        <li>Создайте комнату и отправьте друзьям ссылку или код.</li>
+        <li>Хост запускает игру — роли раздаются случайно и тайно.</li>
+        <li><b>Ночь:</b> мафия убивает, доктор лечит, детектив проверяет.</li>
+        <li><b>День:</b> жители обсуждают и голосованием изгоняют подозреваемого.</li>
+        <li><b>Город</b> побеждает, когда вся мафия изгнана. <b>Мафия</b> — когда её становится столько же, сколько мирных.</li>
+      </ol>
+      <p class="muted">Ботов можно добавить в лобби, чтобы играть даже одному.</p>
+    </div>
+  </div>
+</section>
+
+<section id="game" class="screen hidden">
+  <header class="topbar">
+    <div class="brand">🕵️ <span>Мафия</span></div>
+    <button id="roomChip" class="chip" title="Скопировать ссылку-приглашение">Комната <b id="roomCode">—</b></button>
+    <div id="phaseChip" class="phase-chip">
+      <span id="phaseText">Лобби</span>
+      <span id="timerText" class="timer-text"></span>
+    </div>
+    <div class="flex-spacer"></div>
+    <button id="leaveBtn" class="btn ghost small">Выйти</button>
+  </header>
+  <div class="timer-track"><div id="timerFill"></div></div>
+
+  <main class="layout">
+    <aside class="panel">
+      <div class="panel-head"><span>Игроки</span><span id="playersCount" class="muted"></span></div>
+      <div id="players" class="players"></div>
+    </aside>
+
+    <section class="panel stage">
+      <div id="banner" class="banner"></div>
+      <div id="roleCard" class="role-card hidden"></div>
+      <div id="actions" class="actions"></div>
+      <div class="section-title">Хроника</div>
+      <div id="log" class="log"></div>
+    </section>
+
+    <aside class="panel">
+      <div class="panel-head"><span id="chatTitle">Чат</span></div>
+      <div id="chat" class="chat"></div>
+      <form id="chatForm" class="chat-form" autocomplete="off">
+        <input id="chatInput" maxlength="200" placeholder="Сообщение…">
+        <button class="btn small" type="submit" aria-label="Отправить">➤</button>
+      </form>
+    </aside>
+  </main>
+</section>
+
+<div id="toasts" class="toasts"></div>
+<div id="connBanner" class="conn-banner hidden">Соединение потеряно — переподключение…</div>
+
+<script src="/app.js"></script>
+</body>
+</html>
