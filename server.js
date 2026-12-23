@@ -11,6 +11,7 @@ const PUBLIC_DIR = path.join(__dirname, 'public');
 
 const VOTE_MS = 30_000;
 const KAMIKAZE_MS = 20_000;
+const LAST_WORD_MS = 15_000;
 const MIN_PLAYERS = 4;
 const MAX_PLAYERS = 12;
 const LOBBY_GRACE_MS = 15_000;
@@ -186,8 +187,8 @@ function addLog(room, text, to = null) {
   if (room.log.length > 300) room.log.splice(0, room.log.length - 300);
 }
 
-function addChat(room, player, text, channel) {
-  room.chat.push({ name: player.name, from: player.id, text, channel, ts: Date.now() });
+function addChat(room, player, text, channel, extra) {
+  room.chat.push({ name: player.name, from: player.id, text, channel, ts: Date.now(), ...(extra || {}) });
   if (room.chat.length > 200) room.chat.splice(0, room.chat.length - 200);
 }
 
@@ -227,6 +228,41 @@ function policeExists(room) {
 
 function isBlocked(room, p) {
   return p.blockedDay === room.round;
+}
+
+// Последнее слово: погибший мирный житель 15 секунд может написать прощальное сообщение
+function isLastWordPending(p) {
+  return !!(
+    p &&
+    !p.alive &&
+    isTownRole(p.role) &&
+    !p.lastWordSent &&
+    p.lastWordUntil &&
+    Date.now() < p.lastWordUntil
+  );
+}
+
+function grantLastWord(room, p) {
+  if (!p || !isTownRole(p.role)) return;
+  p.lastWordUntil = Date.now() + LAST_WORD_MS;
+  p.lastWordSent = false;
+  if (p.lastWordTimer) clearTimeout(p.lastWordTimer);
+  p.lastWordTimer = setTimeout(() => {
+    p.lastWordTimer = null;
+    if (!p.lastWordSent) {
+      p.lastWordUntil = null;
+      broadcast(room);
+    }
+  }, LAST_WORD_MS + 40);
+  if (p.lastWordTimer.unref) p.lastWordTimer.unref();
+}
+
+function markDead(room, p) {
+  p.alive = false;
+  p.diedAt = Date.now();
+  p.lastWordUntil = null;
+  p.lastWordSent = false;
+  if (isTownRole(p.role)) grantLastWord(room, p);
 }
 
 function specialCount(cfg) {
@@ -289,6 +325,9 @@ function createRoom() {
 
 function cleanupRoom(room) {
   clearTimeouts(room);
+  for (const p of room.players.values()) {
+    if (p.lastWordTimer) clearTimeout(p.lastWordTimer);
+  }
   rooms.delete(room.code);
 }
 
@@ -309,6 +348,10 @@ function addPlayer(room, name, bot) {
     lunaticClues: [],
     lastChat: 0,
     leaveTimer: null,
+    diedAt: null,
+    lastWordUntil: null,
+    lastWordSent: false,
+    lastWordTimer: null,
   };
   room.players.set(p.id, p);
   if (!room.hostId) room.hostId = p.id;
@@ -430,7 +473,7 @@ function buildState(room, p) {
   const players = [...room.players.values()].map((x) => {
     const roleVisible =
       isOver ||
-      !p.alive ||
+      (!p.alive && !isLastWordPending(p)) ||
       !x.alive ||
       x.id === p.id ||
       !!room.revealed[x.id] ||
@@ -447,7 +490,7 @@ function buildState(room, p) {
       role: roleVisible ? x.role : null,
       voted: !!x.votedFor,
       votedFor: room.phase === 'vote' && !anon ? x.votedFor || null : null,
-      blocked: x.alive && activePhase && isBlocked(room, x),
+      blocked: x.id === p.id && x.alive && activePhase && isBlocked(room, x),
     };
   });
 
@@ -507,6 +550,8 @@ function buildState(room, p) {
       blocked: p.alive && activePhase && isBlocked(room, p),
       clues: p.role === 'lunatic' ? p.lunaticClues : [],
       kamikazeTurn: room.phase === 'kamikaze' && !!room.kamikaze && room.kamikaze.playerId === p.id,
+      lastWordInMs: isLastWordPending(p) ? Math.max(0, p.lastWordUntil - Date.now()) : 0,
+      diedAt: p.diedAt || 0,
     },
     players,
     log: room.log.filter((l) => !l.to || l.to === p.id).slice(-80),
@@ -601,6 +646,13 @@ function startGame(room) {
     p.selfHealUsed = false;
     p.blockedDay = null;
     p.lunaticClues = [];
+    p.diedAt = null;
+    p.lastWordUntil = null;
+    p.lastWordSent = false;
+    if (p.lastWordTimer) {
+      clearTimeout(p.lastWordTimer);
+      p.lastWordTimer = null;
+    }
   });
 
   room.round = 1;
@@ -753,7 +805,7 @@ function resolveNight(room) {
   for (const id of attacked.keys()) {
     const v = room.players.get(id);
     if (v && v.alive) {
-      v.alive = false;
+      markDead(room, v);
       deadPlayers.push(v);
     }
   }
@@ -880,7 +932,7 @@ function resolveKamikaze(room, choice) {
   if (choice && choice !== 'skip') {
     const victim = room.players.get(choice);
     if (victim && victim.alive) {
-      victim.alive = false;
+      markDead(room, victim);
       addLog(room, `💥 ${victim.name} уходит на тот свет вместе с камикадзе. Его роль — ${ROLE_NAMES[victim.role]}.`);
       promoteDonIfNeeded(room, victim);
     }
@@ -954,7 +1006,7 @@ function resolveVote(room) {
   } else if (top && top !== 'skip' && !tie) {
     const victim = room.players.get(top);
     if (victim && victim.alive) {
-      victim.alive = false;
+      markDead(room, victim);
       votedOut = victim;
       addLog(room, `⚖️ Город изгнал ${victim.name}. Его роль — ${ROLE_NAMES[victim.role]}.`);
       promoteDonIfNeeded(room, victim);
@@ -1239,6 +1291,43 @@ function handleMessage(ws, msg) {
       if (now - p.lastChat < 250) return;
       p.lastChat = now;
       addChat(room, p, text, channel);
+      broadcast(room);
+      break;
+    }
+
+    case 'lastWord': {
+      const { room, p } = ctx(ws);
+      if (!room || !p) return;
+      if (p.alive) return send(ws, { type: 'error', message: 'Последнее слово доступно только погибшим' });
+      if (!isLastWordPending(p)) return send(ws, { type: 'error', message: 'Время последнего слова истекло' });
+      const text = String(msg.text == null ? '' : msg.text)
+        .replace(/[\u0000-\u001f\u007f]/g, ' ')
+        .trim()
+        .slice(0, 200);
+      if (!text) return send(ws, { type: 'error', message: 'Введите сообщение' });
+      p.lastWordSent = true;
+      p.lastWordUntil = null;
+      if (p.lastWordTimer) {
+        clearTimeout(p.lastWordTimer);
+        p.lastWordTimer = null;
+      }
+      addChat(room, p, text, 'all', { lastWord: true });
+      addLog(room, `🕯 Последнее слово ${p.name}: ${text}`);
+      broadcast(room);
+      break;
+    }
+
+    case 'lastWordSkip': {
+      const { room, p } = ctx(ws);
+      if (!room || !p) return;
+      if (p.alive || !isLastWordPending(p)) return;
+      p.lastWordSent = true;
+      p.lastWordUntil = null;
+      if (p.lastWordTimer) {
+        clearTimeout(p.lastWordTimer);
+        p.lastWordTimer = null;
+      }
+      addLog(room, `🕯 ${p.name} не стал говорить последнее слово.`);
       broadcast(room);
       break;
     }

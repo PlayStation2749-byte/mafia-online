@@ -722,7 +722,16 @@ input::placeholder { color: #6e6883; }
 .msg-head { display: flex; gap: 8px; align-items: baseline; font-size: 11.5px; color: var(--muted); margin-bottom: 2px; }
 .msg-name { font-weight: 700; color: #d6cff0; font-size: 12.5px; }
 .msg.mine .msg-name { color: #ffd9a0; }
+.msg.last-word {
+  border-color: rgba(255, 205, 120, 0.6);
+  background: rgba(255, 190, 80, 0.1);
+  box-shadow: 0 0 18px rgba(255, 190, 80, 0.16);
+}
+.msg.last-word .msg-name { color: #ffd08a; }
 .msg-text { font-size: 14px; line-height: 1.35; word-break: break-word; white-space: pre-wrap; }
+.last-word-row { align-items: center; flex-wrap: wrap; }
+.last-word-hint { color: #ffd08a; }
+.dead-note.last-word-note { color: #ffd08a; }
 .chat-empty { color: var(--muted); font-size: 13px; text-align: center; margin: auto; }
 
 .chat-form { display: flex; gap: 8px; padding: 10px; border-top: 1px solid var(--border); flex-shrink: 0; }

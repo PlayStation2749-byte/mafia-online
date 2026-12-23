@@ -114,6 +114,8 @@
   let activeChatTab = 'all';
   let deathFlashTimer = null;
   let lastRoomCode = null;
+  let shownDeathAt = 0;
+  let lastWordDeadline = 0;
 
   // ------------------------------------------------------------ storage
 
@@ -228,6 +230,8 @@
     clearSession();
     intentionalClose = false;
     hideDeathFlash();
+    shownDeathAt = 0;
+    lastWordDeadline = 0;
     activeChatTab = 'all';
     lastRoomCode = null;
     showScreen('menu');
@@ -269,8 +273,15 @@
           ? tabs[0].key
           : 'all';
     }
-    // Анимация смерти: игрок только что погиб
-    if (prev && prev.you && prev.you.alive && !st.you.alive) showDeathFlash();
+    // Анимация смерти: игрок только что погиб (в т.ч. после переподключения или перезагрузки)
+    const diedNow = !!(prev && prev.you && prev.you.alive && !st.you.alive);
+    const diedAt = st.you.diedAt || 0;
+    const freshDeath = !!(!st.you.alive && diedAt && diedAt !== shownDeathAt && Date.now() - diedAt < 5000);
+    if (diedNow || freshDeath) {
+      if (diedAt) shownDeathAt = diedAt;
+      showDeathFlash();
+    }
+    lastWordDeadline = st.you.lastWordInMs > 0 ? Date.now() + st.you.lastWordInMs : 0;
     // Режим комиссара: синхронизируем в начале новой ночи или после перезагрузки
     if (st.you.role !== 'commissar') {
       commissarMode = 'check';
@@ -346,6 +357,11 @@
   function hideDeathFlash() {
     clearTimeout(deathFlashTimer);
     if (els.deathFlash) els.deathFlash.classList.remove('show');
+  }
+
+  // Открыто ли окно последнего слова у погибшего игрока
+  function lastWordOpen() {
+    return !!(state && state.you && !state.you.alive && state.you.lastWordInMs > 0 && lastWordDeadline > Date.now());
   }
 
   function isMafiaTeam(role) {
@@ -528,6 +544,8 @@
           ? 'Вы — камикадзе! Выберите, кого забрать с собой на тот свет, или никого.'
           : 'Камикадзе погиб и выбирает, кого забрать с собой…';
     }
+    if (!me.alive && lastWordOpen())
+      return 'Вы погибли. У вас есть последнее слово — напишите его в общий чат, пока роли других игроков скрыты.';
     if (!me.alive) return 'Вы мертвы — наблюдайте за игрой и читайте общий чат.';
     if (st.phase === 'night') {
       const chosen = me.action ? 'Цель выбрана. Можно передумать, пока не рассвело.' : null;
@@ -674,7 +692,13 @@
           <span class="role-icon">${info.icon}</span>
           <div>
             <div class="role-name">Вы — ${esc(info.name)}</div>
-            ${me.alive ? '' : '<div class="dead-note">💀 Вы мертвы и наблюдаете за игрой</div>'}
+            ${
+              me.alive
+                ? ''
+                : lastWordOpen()
+                ? '<div class="dead-note last-word-note">🕯 Вы мертвы — у вас есть последнее слово</div>'
+                : '<div class="dead-note">💀 Вы мертвы и наблюдаете за игрой</div>'
+            }
           </div>
         </div>
         <div class="role-desc">${esc(info.desc)}</div>
@@ -810,6 +834,14 @@
     const isHost = st.hostId === me.id;
     let html = '';
 
+    if (!me.alive && lastWordOpen()) {
+      const left = Math.ceil(Math.max(0, lastWordDeadline - Date.now()) / 1000);
+      html += `<div class="action-row last-word-row">
+        <span class="hint last-word-hint">🕯 Последнее слово: напишите сообщение в чат (осталось <b id="lastWordLeft">${left}</b> с). Пока оно не сказано, роли остальных скрыты.</span>
+        <button class="btn ghost small" data-act="lastWordSkip">Пропустить</button>
+      </div>`;
+    }
+
     if (st.phase === 'night' && me.alive && me.role === 'commissar') {
       html += `<div class="action-row">
         <button class="btn small${commissarMode === 'check' ? ' primary' : ''}" data-act="cmode" data-mode="check">🔍 Проверить</button>
@@ -908,8 +940,12 @@
     } else {
       els.chat.innerHTML = msgs
         .map(
-          (m) => `<div class="msg${m.from === me.id ? ' mine' : ''}${m.channel !== 'all' ? ' secret' : ''}">
-            <div class="msg-head"><span class="msg-name">${esc(m.name)}</span><span>${timeStr(m.ts)}</span></div>
+          (m) => `<div class="msg${m.from === me.id ? ' mine' : ''}${m.channel !== 'all' ? ' secret' : ''}${
+            m.lastWord ? ' last-word' : ''
+          }">
+            <div class="msg-head"><span class="msg-name">${m.lastWord ? '🕯 ' : ''}${esc(m.name)}</span><span>${timeStr(
+            m.ts
+          )}</span></div>
             <div class="msg-text">${esc(m.text)}</div>
           </div>`
         )
@@ -917,9 +953,12 @@
     }
     if (near) els.chat.scrollTop = els.chat.scrollHeight;
 
-    const canWrite = !!active.canWrite;
+    const lwOpen = active.key === 'all' && lastWordOpen();
+    const canWrite = !!active.canWrite || lwOpen;
     els.chatInput.disabled = !canWrite;
-    els.chatInput.placeholder = !canWrite
+    els.chatInput.placeholder = lwOpen
+      ? '🕯 Ваше последнее слово…'
+      : !canWrite
       ? !me.alive
         ? 'Мёртвые читают общий чат, но писать не могут'
         : me.blocked
@@ -938,6 +977,13 @@
   // ------------------------------------------------------------ timer
 
   setInterval(() => {
+    const lwLeft = lastWordDeadline ? Math.max(0, lastWordDeadline - Date.now()) : 0;
+    const lwEl = document.getElementById('lastWordLeft');
+    if (lwEl) lwEl.textContent = String(Math.ceil(lwLeft / 1000));
+    if (state && state.you && state.you.lastWordInMs > 0 && lastWordDeadline && lwLeft <= 0) {
+      state.you.lastWordInMs = 0;
+      render();
+    }
     if (!state || !timer) {
       els.timerFill.style.width = '0%';
       els.timerFill.classList.remove('low');
@@ -1003,6 +1049,8 @@
     timer = null;
     clearSession();
     hideDeathFlash();
+    shownDeathAt = 0;
+    lastWordDeadline = 0;
     activeChatTab = 'all';
     lastRoomCode = null;
     els.connBanner.classList.add('hidden');
@@ -1013,7 +1061,10 @@
     e.preventDefault();
     const text = els.chatInput.value.trim();
     if (!text) return;
-    if (send({ type: 'chat', text, channel: activeChatTab })) els.chatInput.value = '';
+    const ok = lastWordOpen()
+      ? send({ type: 'lastWord', text })
+      : send({ type: 'chat', text, channel: activeChatTab });
+    if (ok) els.chatInput.value = '';
     else toast('Нет соединения с сервером');
   });
 
@@ -1040,6 +1091,7 @@
     else if (act === 'skipPhase') send({ type: 'skip' });
     else if (act === 'skipDay') send({ type: 'skipDay' });
     else if (act === 'kamikazeSkip') send({ type: 'action', targetId: 'skip' });
+    else if (act === 'lastWordSkip') send({ type: 'lastWordSkip' });
     else if (act === 'invite') copyInviteLink();
   });
 
