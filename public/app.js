@@ -26,10 +26,12 @@
     log: $('log'),
     chat: $('chat'),
     chatTitle: $('chatTitle'),
+    chatTabs: $('chatTabs'),
     chatForm: $('chatForm'),
     chatInput: $('chatInput'),
     toasts: $('toasts'),
     connBanner: $('connBanner'),
+    deathFlash: $('deathFlash'),
   };
 
   const ROLE_INFO = {
@@ -53,6 +55,26 @@
       name: 'Комиссар',
       desc: 'Каждую ночь либо проверяете одного игрока и узнаёте его точную роль, либо стреляете. Если выстрел пришёлся по мирному — все узнают, что комиссар это вы.',
     },
+    sergeant: {
+      icon: '🎖️',
+      name: 'Сержант',
+      desc: 'Помощник комиссара. С самого начала вы знаете, кто комиссар, видите все его проверки и имеете с ним общий тайный служебный чат (пока оба живы). Ночью спите, днём вычисляете мафию.',
+    },
+    prostitute: {
+      icon: '💋',
+      name: 'Проститутка',
+      desc: 'Каждую ночь навещаете одного игрока: на следующий день он лишается права голоса и возможности писать в чат. Побеждаете вместе с городом.',
+    },
+    kamikaze: {
+      icon: '💣',
+      name: 'Камикадзе',
+      desc: 'Если вас убьют или изгонят, перед смертью вы забираете с собой одного выбранного игрока. Ночью спите, побеждаете вместе с городом.',
+    },
+    lunatic: {
+      icon: '🌙',
+      name: 'Лунатик',
+      desc: 'Каждую ночь ходите к одному игроку. Если он погибнет этой ночью, вы получите двух подозреваемых — и только один из них убийца. Ночью больше ничего не делаете, побеждаете с городом.',
+    },
     maniac: {
       icon: '🪓',
       name: 'Маньяк',
@@ -70,6 +92,10 @@
     don: [0, 1],
     doctor: [0, 1],
     commissar: [0, 1],
+    sergeant: [0, 1],
+    prostitute: [0, 1],
+    kamikaze: [0, 1],
+    lunatic: [0, 1],
     maniac: [0, 1],
   };
 
@@ -85,6 +111,9 @@
   let intentionalClose = false;
   let commissarMode = 'check'; // 'check' | 'shoot'
   let settingsSig = '';
+  let activeChatTab = 'all';
+  let deathFlashTimer = null;
+  let lastRoomCode = null;
 
   // ------------------------------------------------------------ storage
 
@@ -198,6 +227,9 @@
     clearTimeout(reconnectTimer);
     clearSession();
     intentionalClose = false;
+    hideDeathFlash();
+    activeChatTab = 'all';
+    lastRoomCode = null;
     showScreen('menu');
     els.menuError.textContent = msg || '';
   }
@@ -221,6 +253,24 @@
     reconnectAttempts = 0;
     els.connBanner.classList.add('hidden');
     state = st;
+    // Вкладка чата: сбрасываем при смене комнаты, ночью и если канал исчез
+    const phaseChanged = !prev || prev.phase !== st.phase || prev.round !== st.round;
+    if (lastRoomCode !== st.roomCode) {
+      lastRoomCode = st.roomCode;
+      activeChatTab = null;
+    }
+    if (phaseChanged && st.phase === 'night') activeChatTab = null;
+    const tabs = st.you.chatChannels || [];
+    if (!activeChatTab || !tabs.some((c) => c.key === activeChatTab)) {
+      activeChatTab =
+        st.you.chatChannel && tabs.some((c) => c.key === st.you.chatChannel)
+          ? st.you.chatChannel
+          : tabs.length
+          ? tabs[0].key
+          : 'all';
+    }
+    // Анимация смерти: игрок только что погиб
+    if (prev && prev.you && prev.you.alive && !st.you.alive) showDeathFlash();
     // Режим комиссара: синхронизируем в начале новой ночи или после перезагрузки
     if (st.you.role !== 'commissar') {
       commissarMode = 'check';
@@ -281,13 +331,39 @@
     els.menuError.textContent = text || '';
   }
 
+  function showDeathFlash() {
+    if (!els.deathFlash) return;
+    clearTimeout(deathFlashTimer);
+    els.deathFlash.classList.remove('show');
+    // перезапуск анимации
+    void els.deathFlash.offsetWidth;
+    els.deathFlash.classList.add('show');
+    deathFlashTimer = setTimeout(() => {
+      els.deathFlash.classList.remove('show');
+    }, 2000);
+  }
+
+  function hideDeathFlash() {
+    clearTimeout(deathFlashTimer);
+    if (els.deathFlash) els.deathFlash.classList.remove('show');
+  }
+
   function isMafiaTeam(role) {
     return role === 'mafia' || role === 'don';
   }
 
   function settingsInfo(cfg) {
     return {
-      specials: cfg.mafia + cfg.don + cfg.doctor + cfg.commissar + cfg.maniac,
+      specials:
+        cfg.mafia +
+        cfg.don +
+        cfg.doctor +
+        cfg.commissar +
+        cfg.sergeant +
+        cfg.prostitute +
+        cfg.kamikaze +
+        cfg.lunatic +
+        cfg.maniac,
       killers: cfg.mafia + cfg.don + cfg.maniac,
     };
   }
@@ -317,6 +393,8 @@
         ? `☀️ День ${st.round}`
         : st.phase === 'vote'
         ? `🗳 Голосование ${st.round}`
+        : st.phase === 'kamikaze'
+        ? `💥 Камикадзе`
         : st.phase === 'ended'
         ? '🏁 Игра окончена'
         : 'Лобби';
@@ -327,6 +405,11 @@
     const st = state;
     const me = st.you;
     const out = new Set();
+    if (st.phase === 'kamikaze') {
+      if (!me.kamikazeTurn) return out;
+      for (const p of st.players) if (p.alive && p.id !== me.id) out.add(p.id);
+      return out;
+    }
     if (!me.alive) return out;
     if (st.phase === 'night') {
       if (me.role === 'mafia') {
@@ -348,10 +431,11 @@
         } else {
           for (const p of st.players) if (p.alive && p.id !== me.id) out.add(p.id);
         }
-      } else if (me.role === 'maniac') {
+      } else if (me.role === 'maniac' || me.role === 'prostitute' || me.role === 'lunatic') {
         for (const p of st.players) if (p.alive && p.id !== me.id) out.add(p.id);
       }
     } else if (st.phase === 'vote') {
+      if (me.blocked) return out;
       for (const p of st.players) if (p.alive && p.id !== me.id) out.add(p.id);
     }
     return out;
@@ -376,6 +460,7 @@
 
         let status = '';
         if (!p.alive) status = '💀';
+        else if (p.blocked) status = '🤐';
         else if (st.phase === 'vote') {
           if (st.settings.anonymousVote) {
             if (p.isYou && me.action === 'skip') status = '🤐';
@@ -398,7 +483,9 @@
           <div class="pmeta">
             <div class="pname">${esc(p.name)}${p.isYou ? ' <span class="you-tag">вы</span>' : ''}${
           p.isHost ? ' <span title="Хост">👑</span>' : ''
-        }${p.bot ? ' <span class="bot-tag" title="Бот">🤖</span>' : ''}</div>
+        }${p.bot ? ' <span class="bot-tag" title="Бот">🤖</span>' : ''}${
+          p.blocked ? ' <span class="block-badge" title="Лишён права голоса и чата до конца дня">🤐</span>' : ''
+        }</div>
             ${badge}
           </div>
           <div class="pstatus">${esc(status)}</div>
@@ -436,8 +523,12 @@
         if (st.winner === 'town') return 'Мафия и маньяк повержены — город спасён!';
         if (st.winner === 'maniac') return 'Маньяк остался последним выжившим. Жуткая выдалась ночь…';
         return 'Живых не осталось — объявлена ничья.';
+      case 'kamikaze':
+        return me.kamikazeTurn
+          ? 'Вы — камикадзе! Выберите, кого забрать с собой на тот свет, или никого.'
+          : 'Камикадзе погиб и выбирает, кого забрать с собой…';
     }
-    if (!me.alive) return 'Вы мертвы — наблюдайте за игрой и пишите в чат мёртвых.';
+    if (!me.alive) return 'Вы мертвы — наблюдайте за игрой и читайте общий чат.';
     if (st.phase === 'night') {
       const chosen = me.action ? 'Цель выбрана. Можно передумать, пока не рассвело.' : null;
       if (me.role === 'mafia') {
@@ -457,11 +548,23 @@
           : 'Выберите, кого проверить, или переключитесь на выстрел.';
       }
       if (me.role === 'maniac') return me.action ? chosen : 'Выберите, кого убить этой ночью.';
+      if (me.role === 'prostitute')
+        return me.action
+          ? 'Цель выбрана. Можно передумать, пока не рассвело.'
+          : 'Выберите, к кому пойти: завтра он не сможет голосовать и писать в чат.';
+      if (me.role === 'lunatic') return me.action ? chosen : 'Выберите, за кем следить этой ночью.';
+      if (me.role === 'sergeant') return 'Спите крепко. Комиссар и его проверки — в вашей карточке роли.';
       return 'Спите крепко. Ночью город молчит…';
     }
-    if (st.phase === 'day') return 'Обсуждайте в чате: кто ведёт себя подозрительно?';
+    if (st.phase === 'day') {
+      if (me.blocked) return 'Вас лишили права голоса и чата до конца дня — сегодня вы только наблюдаете.';
+      if (st.daySkip && st.daySkip.you)
+        return `Вы за то, чтобы закончить обсуждение (${st.daySkip.count}/${st.daySkip.needed}). Ждём остальных…`;
+      return 'Обсуждайте в чате: кто ведёт себя подозрительно? Когда закончите — нажмите «Закончить день».';
+    }
     if (st.phase === 'vote') {
       const anon = st.settings.anonymousVote ? ' Голосование анонимное — никто не видит, кто за кого голосует.' : '';
+      if (me.blocked) return 'Вас лишили права голоса до конца дня. Дождитесь ночи.' + anon;
       if (me.action === 'skip') return 'Вы воздержались. Можно переголосовать.' + anon;
       if (me.action) return 'Голос отдан. Можно поменять, пока идёт голосование.' + anon;
       return 'Кликните по карточке игрока, чтобы отдать голос.' + anon;
@@ -478,6 +581,7 @@
       night: `Ночь ${st.round}`,
       day: `День ${st.round}`,
       vote: `Голосование — день ${st.round}`,
+      kamikaze: '💥 Последний выбор камикадзе',
       ended: winnerTitle(st.winner),
     };
     els.banner.dataset.phase = st.phase;
@@ -518,6 +622,43 @@
         } else {
           extra = '<div class="role-extra muted">Проверок пока не было.</div>';
         }
+      } else if (me.role === 'sergeant') {
+        const head = me.knowsCommissar
+          ? `<div class="role-extra"><b>Комиссар:</b> ${esc(me.knowsCommissar.name)}${
+              me.knowsCommissar.alive ? '' : ' 💀'
+            }</div>`
+          : '<div class="role-extra muted">В этой игре комиссара нет.</div>';
+        if (me.checks.length) {
+          extra =
+            head +
+            `<div class="role-extra"><div class="checks-title">Проверки комиссара</div>${me.checks
+              .map((c) => {
+                const ri = ROLE_INFO[c.role] || { icon: '❔', name: 'Неизвестно' };
+                const badRole = isMafiaTeam(c.role) || c.role === 'maniac';
+                return `<div class="check ${badRole ? 'bad' : 'good'}">${ri.icon} ${esc(c.name)} — ${esc(ri.name)}</div>`;
+              })
+              .join('')}</div>`;
+        } else {
+          extra = head + '<div class="role-extra muted">Комиссар ещё никого не проверял.</div>';
+        }
+      } else if (me.role === 'lunatic') {
+        if (me.clues.length) {
+          extra = `<div class="role-extra"><div class="checks-title">Ваши наблюдения</div>${me.clues
+            .map(
+              (c) =>
+                `<div class="clue">Ночь ${c.round}: погиб ${esc(c.victim)} — убийца один из: ${c.options
+                  .map((o) => esc(o.name))
+                  .join(', ')}</div>`
+            )
+            .join('')}</div>`;
+        } else {
+          extra = '<div class="role-extra muted">Вы ещё никого не выследили.</div>';
+        }
+      } else if (me.role === 'prostitute') {
+        extra =
+          '<div class="role-extra muted">Игрок, к которому вы придёте, узнает об этом утром и не сможет голосовать и писать в чат до конца дня.</div>';
+      } else if (me.role === 'kamikaze') {
+        extra = '<div class="role-extra muted">Если вас убьют или изгонят — вы заберёте с собой одного игрока.</div>';
       } else if (me.role === 'doctor') {
         const lines = [];
         if (me.lastDoctorTarget) {
@@ -555,6 +696,8 @@
         `<div class="s-warn bad">Ролей на ${specials - n} больше, чем игроков — уберите роли или позовите ещё игроков.</div>`
       );
     if (killers === 0) out.push('<div class="s-warn bad">Нужна хотя бы одна роль-убийца: мафия, дон или маньяк.</div>');
+    if (!out.length && cfg.sergeant && !cfg.commissar)
+      out.push('<div class="s-warn">Сержант без комиссара: знать некого, служебного чата не будет.</div>');
     if (!out.length && cfg.don && cfg.mafia > 0)
       out.push(
         '<div class="s-warn">Пока Дон жив, убийство решает он; после его смерти роль перейдёт случайной мафии.</div>'
@@ -586,6 +729,10 @@
         ['don', '👑', 'Дон', 'решает убийство'],
         ['doctor', '💉', 'Доктор', 'лечит ночью'],
         ['commissar', '🕵️', 'Комиссар', 'проверка или выстрел'],
+        ['sergeant', '🎖️', 'Сержант', 'знает комиссара и его проверки'],
+        ['prostitute', '💋', 'Проститутка', 'лишает голоса и чата на день'],
+        ['lunatic', '🌙', 'Лунатик', 'следит за жертвой ночью'],
+        ['kamikaze', '💣', 'Камикадзе', 'забирает одного после смерти'],
         ['maniac', '🪓', 'Маньяк', 'убивает всех'],
       ];
       const { specials } = settingsInfo(cfg);
@@ -640,6 +787,10 @@
       if (cfg.don) bits.push('👑 Дон');
       if (cfg.doctor) bits.push('💉 Доктор');
       if (cfg.commissar) bits.push('🕵️ Комиссар');
+      if (cfg.sergeant) bits.push('🎖️ Сержант');
+      if (cfg.prostitute) bits.push('💋 Проститутка');
+      if (cfg.lunatic) bits.push('🌙 Лунатик');
+      if (cfg.kamikaze) bits.push('💣 Камикадзе');
       if (cfg.maniac) bits.push('🪓 Маньяк');
       if (civ > 0) bits.push(`👤 Мирные ×${civ}`);
       if (!bits.length) bits.push('👤 Только мирные');
@@ -671,8 +822,23 @@
       </div>`;
     }
 
+    if (st.phase === 'kamikaze' && me.kamikazeTurn) {
+      html += `<div class="action-row">
+        <button class="btn small" data-act="kamikazeSkip">🕊 Никого не забирать</button>
+        <span class="hint">Или кликните по карточке игрока, чтобы забрать его с собой.</span>
+      </div>`;
+    }
+
+    if (st.phase === 'day' && me.alive && !me.blocked && st.daySkip) {
+      html += `<div class="action-row">
+        <button class="btn ghost small" data-act="skipDay" ${st.daySkip.you ? 'disabled' : ''}>⏭ Закончить день (${st.daySkip.count}/${st.daySkip.needed})</button>
+      </div>`;
+    }
+
     if (st.phase === 'vote' && me.alive) {
-      html += `<div class="action-row"><button class="btn small" data-act="skip">🤐 Воздержаться</button></div>`;
+      html += me.blocked
+        ? '<div class="action-row"><span class="hint warn-hint">🤐 Вас лишили права голоса до конца дня.</span></div>'
+        : '<div class="action-row"><button class="btn small" data-act="skip">🤐 Воздержаться</button></div>';
     }
 
     if (st.phase === 'lobby') {
@@ -712,13 +878,35 @@
     const st = state;
     const me = st.you;
     const near = isNearBottom(els.chat);
-    const titles = { all: 'Чат', mafia: 'Чат мафии', dead: 'Чат мёртвых' };
-    els.chatTitle.textContent = titles[me.chatChannel] || 'Чат';
+    const tabs =
+      me.chatChannels && me.chatChannels.length
+        ? me.chatChannels
+        : [{ key: 'all', label: 'Общий', canWrite: me.alive }];
+    if (!tabs.some((c) => c.key === activeChatTab)) activeChatTab = tabs[0].key;
+    const active = tabs.find((c) => c.key === activeChatTab) || tabs[0];
 
-    if (!st.chat.length) {
+    const titles = { all: 'Чат', mafia: 'Чат мафии', police: 'Чат комиссара и сержанта' };
+    els.chatTitle.textContent = titles[active.key] || 'Чат';
+
+    if (els.chatTabs) {
+      els.chatTabs.innerHTML =
+        tabs.length > 1
+          ? tabs
+              .map(
+                (c) =>
+                  `<button class="chat-tab${c.key === active.key ? ' active' : ''}${
+                    c.canWrite ? '' : ' readonly'
+                  }" data-chat-tab="${c.key}">${esc(c.label)}</button>`
+              )
+              .join('')
+          : '';
+    }
+
+    const msgs = st.chat.filter((m) => m.channel === active.key);
+    if (!msgs.length) {
       els.chat.innerHTML = '<div class="chat-empty">Сообщений пока нет</div>';
     } else {
-      els.chat.innerHTML = st.chat
+      els.chat.innerHTML = msgs
         .map(
           (m) => `<div class="msg${m.from === me.id ? ' mine' : ''}${m.channel !== 'all' ? ' secret' : ''}">
             <div class="msg-head"><span class="msg-name">${esc(m.name)}</span><span>${timeStr(m.ts)}</span></div>
@@ -729,17 +917,22 @@
     }
     if (near) els.chat.scrollTop = els.chat.scrollHeight;
 
-    const ch = me.chatChannel;
-    els.chatInput.disabled = !ch;
-    els.chatInput.placeholder =
-      ch === 'mafia'
-        ? 'Только мафия слышит вас…'
-        : ch === 'dead'
-        ? 'Чат мёртвых…'
-        : ch === 'all'
-        ? 'Сообщение…'
-        : 'Ночью город молчит…';
-    els.chatForm.querySelector('button').disabled = !ch;
+    const canWrite = !!active.canWrite;
+    els.chatInput.disabled = !canWrite;
+    els.chatInput.placeholder = !canWrite
+      ? !me.alive
+        ? 'Мёртвые читают общий чат, но писать не могут'
+        : me.blocked
+        ? 'Вам запрещено писать в чат до конца дня'
+        : active.key === 'all' && st.phase === 'night'
+        ? 'Ночью город молчит…'
+        : 'Сейчас писать нельзя'
+      : active.key === 'mafia'
+      ? 'Только мафия слышит вас…'
+      : active.key === 'police'
+      ? 'Только комиссар и сержант видят это…'
+      : 'Сообщение…';
+    els.chatForm.querySelector('button').disabled = !canWrite;
   }
 
   // ------------------------------------------------------------ timer
@@ -809,6 +1002,9 @@
     state = null;
     timer = null;
     clearSession();
+    hideDeathFlash();
+    activeChatTab = 'all';
+    lastRoomCode = null;
     els.connBanner.classList.add('hidden');
     showScreen('menu');
   }
@@ -817,9 +1013,18 @@
     e.preventDefault();
     const text = els.chatInput.value.trim();
     if (!text) return;
-    if (send({ type: 'chat', text })) els.chatInput.value = '';
+    if (send({ type: 'chat', text, channel: activeChatTab })) els.chatInput.value = '';
     else toast('Нет соединения с сервером');
   });
+
+  if (els.chatTabs) {
+    els.chatTabs.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-chat-tab]');
+      if (!b) return;
+      activeChatTab = b.dataset.chatTab;
+      renderChat();
+    });
+  }
 
   els.actions.addEventListener('click', (e) => {
     const btn = e.target.closest('[data-act]');
@@ -833,6 +1038,8 @@
     else if (act === 'restart') send({ type: 'restart' });
     else if (act === 'skip') send({ type: 'action', targetId: 'skip' });
     else if (act === 'skipPhase') send({ type: 'skip' });
+    else if (act === 'skipDay') send({ type: 'skipDay' });
+    else if (act === 'kamikazeSkip') send({ type: 'action', targetId: 'skip' });
     else if (act === 'invite') copyInviteLink();
   });
 

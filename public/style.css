@@ -231,6 +231,7 @@ input::placeholder { color: #6e6883; }
 .phase-chip[data-phase="night"] { color: #aebfff; border-color: rgba(108, 140, 255, 0.45); background: rgba(108, 140, 255, 0.12); }
 .phase-chip[data-phase="day"] { color: #ffd98a; border-color: rgba(255, 200, 87, 0.45); background: rgba(255, 200, 87, 0.1); }
 .phase-chip[data-phase="vote"] { color: #ffad94; border-color: rgba(255, 122, 89, 0.45); background: rgba(255, 122, 89, 0.12); }
+.phase-chip[data-phase="kamikaze"] { color: #ffc09a; border-color: rgba(255, 120, 50, 0.5); background: rgba(255, 120, 50, 0.14); }
 .phase-chip[data-phase="ended"] { color: #ff9aa5; border-color: rgba(239, 75, 92, 0.5); background: rgba(239, 75, 92, 0.12); }
 
 .timer-text {
@@ -254,6 +255,7 @@ input::placeholder { color: #6e6883; }
 }
 #timerFill[data-phase="day"] { background: linear-gradient(90deg, #ffc857, #ff9f43); }
 #timerFill[data-phase="vote"] { background: linear-gradient(90deg, #ff7a59, #ef4b5c); }
+#timerFill[data-phase="kamikaze"] { background: linear-gradient(90deg, #ff8a3d, #ef4b5c); }
 #timerFill.low { background: linear-gradient(90deg, #ef4b5c, #ff2d55) !important; box-shadow: 0 0 12px rgba(239, 75, 92, 0.6); }
 
 .layout {
@@ -372,8 +374,14 @@ input::placeholder { color: #6e6883; }
 .pbadge.role-don { color: #ffd27a; background: rgba(255, 179, 71, 0.14); border-color: rgba(255, 179, 71, 0.45); }
 .pbadge.role-doctor { color: #8ff0c0; background: rgba(75, 208, 139, 0.12); border-color: rgba(75, 208, 139, 0.4); }
 .pbadge.role-commissar { color: #a9c4ff; background: rgba(108, 140, 255, 0.14); border-color: rgba(108, 140, 255, 0.45); }
+.pbadge.role-sergeant { color: #ffd9a0; background: rgba(255, 200, 87, 0.12); border-color: rgba(255, 200, 87, 0.4); }
+.pbadge.role-prostitute { color: #ff9fd0; background: rgba(255, 105, 180, 0.12); border-color: rgba(255, 105, 180, 0.4); }
+.pbadge.role-kamikaze { color: #ffb37a; background: rgba(255, 120, 50, 0.13); border-color: rgba(255, 120, 50, 0.42); }
+.pbadge.role-lunatic { color: #b9d4ff; background: rgba(140, 180, 255, 0.12); border-color: rgba(140, 180, 255, 0.4); }
 .pbadge.role-maniac { color: #d9b3ff; background: rgba(167, 139, 250, 0.14); border-color: rgba(167, 139, 250, 0.45); }
 .pbadge.role-civilian { color: #cfc9dd; background: rgba(255, 255, 255, 0.07); border-color: rgba(255, 255, 255, 0.16); }
+
+.block-badge { font-size: 12px; cursor: help; }
 
 .pstatus {
   font-size: 12px;
@@ -446,6 +454,8 @@ input::placeholder { color: #6e6883; }
 .banner[data-phase="day"] .banner-title { color: #ffd98a; }
 .banner[data-phase="vote"] { background: linear-gradient(135deg, rgba(70, 25, 18, 0.6), rgba(40, 14, 18, 0.55)); border-color: rgba(255, 122, 89, 0.35); }
 .banner[data-phase="vote"] .banner-title { color: #ffb39e; }
+.banner[data-phase="kamikaze"] { background: linear-gradient(135deg, rgba(80, 30, 10, 0.6), rgba(50, 12, 18, 0.55)); border-color: rgba(255, 120, 50, 0.4); }
+.banner[data-phase="kamikaze"] .banner-title { color: #ffb88a; }
 .banner[data-phase="ended"] { background: linear-gradient(135deg, rgba(70, 20, 28, 0.7), rgba(30, 12, 16, 0.65)); border-color: rgba(239, 75, 92, 0.45); }
 .banner[data-phase="ended"] .banner-title { color: #ff9aa5; }
 
@@ -460,6 +470,10 @@ input::placeholder { color: #6e6883; }
 .role-card.role-don { border-color: rgba(255, 179, 71, 0.45); background: linear-gradient(135deg, rgba(255, 179, 71, 0.13), rgba(239, 75, 92, 0.05)); }
 .role-card.role-doctor { border-color: rgba(75, 208, 139, 0.4); background: linear-gradient(135deg, rgba(75, 208, 139, 0.11), rgba(75, 208, 139, 0.03)); }
 .role-card.role-commissar { border-color: rgba(108, 140, 255, 0.45); background: linear-gradient(135deg, rgba(108, 140, 255, 0.13), rgba(108, 140, 255, 0.04)); }
+.role-card.role-sergeant { border-color: rgba(255, 200, 87, 0.42); background: linear-gradient(135deg, rgba(255, 200, 87, 0.11), rgba(255, 200, 87, 0.03)); }
+.role-card.role-prostitute { border-color: rgba(255, 105, 180, 0.42); background: linear-gradient(135deg, rgba(255, 105, 180, 0.11), rgba(255, 105, 180, 0.03)); }
+.role-card.role-kamikaze { border-color: rgba(255, 120, 50, 0.45); background: linear-gradient(135deg, rgba(255, 120, 50, 0.12), rgba(255, 120, 50, 0.03)); }
+.role-card.role-lunatic { border-color: rgba(140, 180, 255, 0.42); background: linear-gradient(135deg, rgba(140, 180, 255, 0.11), rgba(140, 180, 255, 0.03)); }
 .role-card.role-maniac { border-color: rgba(167, 139, 250, 0.45); background: linear-gradient(135deg, rgba(167, 139, 250, 0.14), rgba(167, 139, 250, 0.04)); }
 
 .role-head { display: flex; gap: 10px; align-items: center; }
@@ -478,6 +492,7 @@ input::placeholder { color: #6e6883; }
 .check.bad { color: #ff8f9c; }
 .check.good { color: #7fe3b3; }
 .checks-title { color: var(--muted); font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.08em; margin-bottom: 2px; }
+.clue { font-weight: 600; margin-top: 3px; color: #d9d3ee; }
 
 .actions {
   display: flex;
@@ -660,6 +675,31 @@ input::placeholder { color: #6e6883; }
 
 /* ---------- chat ---------- */
 
+.chat-tabs {
+  display: flex;
+  gap: 6px;
+  padding: 8px 10px 0;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+.chat-tabs:empty { display: none; }
+.chat-tab {
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  color: var(--muted);
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--border);
+  padding: 5px 10px;
+  border-radius: 999px;
+  transition: background 0.15s, color 0.15s, border-color 0.15s;
+  white-space: nowrap;
+}
+.chat-tab:hover { background: rgba(255, 255, 255, 0.1); }
+.chat-tab.active { color: #ffd9a0; background: rgba(255, 179, 71, 0.14); border-color: rgba(255, 179, 71, 0.45); }
+.chat-tab.readonly { opacity: 0.72; }
+
 .chat {
   flex: 1;
   overflow-y: auto;
@@ -729,6 +769,33 @@ input::placeholder { color: #6e6883; }
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
   white-space: nowrap;
 }
+
+/* ---------- death flash ---------- */
+
+.death-flash {
+  position: fixed;
+  inset: 0;
+  z-index: 300;
+  display: grid;
+  place-items: center;
+  background: radial-gradient(circle at center, rgba(255, 60, 45, 0.94), rgba(150, 0, 12, 0.98) 70%, rgba(80, 0, 6, 0.99));
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.45s ease;
+}
+.death-flash.show { opacity: 1; }
+.death-flash-text {
+  color: #fff;
+  font-size: clamp(40px, 10vw, 100px);
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  text-align: center;
+  padding: 0 16px;
+  text-shadow: 0 4px 40px rgba(0, 0, 0, 0.55), 0 0 80px rgba(255, 200, 180, 0.6);
+}
+.death-flash.show .death-flash-text { animation: deathIn 0.55s cubic-bezier(0.2, 0.9, 0.3, 1.2); }
+@keyframes deathIn { from { transform: scale(1.5); opacity: 0; filter: blur(8px); } }
 
 /* ---------- responsive ---------- */
 

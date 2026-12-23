@@ -10,6 +10,7 @@ const PORT = Number(process.env.PORT) || 3000;
 const PUBLIC_DIR = path.join(__dirname, 'public');
 
 const VOTE_MS = 30_000;
+const KAMIKAZE_MS = 20_000;
 const MIN_PLAYERS = 4;
 const MAX_PLAYERS = 12;
 const LOBBY_GRACE_MS = 15_000;
@@ -19,6 +20,10 @@ const ROLE_NAMES = {
   don: 'Дон',
   doctor: 'Доктор',
   commissar: 'Комиссар',
+  sergeant: 'Сержант',
+  prostitute: 'Проститутка',
+  kamikaze: 'Камикадзе',
+  lunatic: 'Лунатик',
   maniac: 'Маньяк',
   civilian: 'Мирный житель',
 };
@@ -29,6 +34,10 @@ const DEFAULT_SETTINGS = {
   don: 0,
   doctor: 1,
   commissar: 1,
+  sergeant: 0,
+  prostitute: 0,
+  kamikaze: 0,
+  lunatic: 0,
   maniac: 0,
   dayMs: 60_000,
   nightMs: 35_000,
@@ -40,10 +49,17 @@ const SETTINGS_LIMITS = {
   don: [0, 1],
   doctor: [0, 1],
   commissar: [0, 1],
+  sergeant: [0, 1],
+  prostitute: [0, 1],
+  kamikaze: [0, 1],
+  lunatic: [0, 1],
   maniac: [0, 1],
   dayMs: [15_000, 300_000],
   nightMs: [10_000, 180_000],
 };
+
+// Роли, которые делают ночной ход (мафия — с оговоркой про живого Дона)
+const NIGHT_ROLES = new Set(['don', 'doctor', 'commissar', 'maniac', 'prostitute', 'lunatic']);
 
 const BOT_NAMES = ['Борис', 'Клара', 'Лео', 'Марта', 'Оскар', 'Рита', 'Тихон', 'Феликс', 'Цезарь', 'Шура', 'Эмма', 'Юлий'];
 
@@ -182,11 +198,49 @@ function isMafiaTeam(role) {
 }
 
 function isTownRole(role) {
-  return role === 'civilian' || role === 'doctor' || role === 'commissar';
+  return (
+    role === 'civilian' ||
+    role === 'doctor' ||
+    role === 'commissar' ||
+    role === 'sergeant' ||
+    role === 'prostitute' ||
+    role === 'kamikaze' ||
+    role === 'lunatic'
+  );
+}
+
+function isPoliceRole(role) {
+  return role === 'commissar' || role === 'sergeant';
+}
+
+// Служебный чат доступен, пока живы и комиссар, и сержант
+function policeExists(room) {
+  let commissar = false;
+  let sergeant = false;
+  for (const p of room.players.values()) {
+    if (!p.alive) continue;
+    if (p.role === 'commissar') commissar = true;
+    else if (p.role === 'sergeant') sergeant = true;
+  }
+  return commissar && sergeant;
+}
+
+function isBlocked(room, p) {
+  return p.blockedDay === room.round;
 }
 
 function specialCount(cfg) {
-  return cfg.mafia + cfg.don + cfg.doctor + cfg.commissar + cfg.maniac;
+  return (
+    cfg.mafia +
+    cfg.don +
+    cfg.doctor +
+    cfg.commissar +
+    cfg.sergeant +
+    cfg.prostitute +
+    cfg.kamikaze +
+    cfg.lunatic +
+    cfg.maniac
+  );
 }
 
 function donAlive(room) {
@@ -224,6 +278,8 @@ function createRoom() {
     log: [],
     lastDoctorTarget: null,
     revealed: {}, // id -> роль, которую все узнали публично (например, провалившийся комиссар)
+    kamikaze: null, // { playerId, next: 'day' | 'night' }
+    daySkip: new Set(),
     phaseEndsAt: 0,
     lastActivity: Date.now(),
   };
@@ -249,6 +305,8 @@ function addPlayer(room, name, bot) {
     votedFor: null,
     checks: [],
     selfHealUsed: false,
+    blockedDay: null,
+    lunaticClues: [],
     lastChat: 0,
     leaveTimer: null,
   };
@@ -298,22 +356,77 @@ function ctx(ws) {
 
 // ---------------------------------------------------------------- state
 
-function chatChannelFor(room, p) {
-  if (room.phase === 'lobby' || room.phase === 'ended') return 'all';
-  if (!p.alive) return 'dead';
-  if (room.phase === 'night') return isMafiaTeam(p.role) ? 'mafia' : null;
+function chatChannelsFor(room, p) {
+  const out = [];
+  const over = room.phase === 'lobby' || room.phase === 'ended';
+  const blocked = !over && isBlocked(room, p);
+  out.push({
+    key: 'all',
+    label: 'Общий',
+    // мёртвые только читают, ночью в общем чате писать нельзя, заблокированным проституткой — тоже
+    canWrite: over ? p.alive : p.alive && room.phase !== 'night' && !blocked,
+  });
+  if (!over && p.alive && room.phase === 'night' && isMafiaTeam(p.role)) {
+    out.push({ key: 'mafia', label: 'Мафия', canWrite: true });
+  }
+  if (!over && p.alive && isPoliceRole(p.role) && policeExists(room)) {
+    out.push({ key: 'police', label: '🔒 Служебный', canWrite: !blocked });
+  }
+  return out;
+}
+
+function defaultChatChannel(room, p) {
+  if (room.phase === 'night' && p.alive) {
+    if (isMafiaTeam(p.role)) return 'mafia';
+    if (isPoliceRole(p.role) && policeExists(room)) return 'police';
+  }
   return 'all';
 }
 
-function canSeeChat(p, m) {
+// Кто видит сообщения канала: общий — все (включая мёртвых), остальные — только живые по роли
+function canSeeChat(room, p, m) {
   if (m.channel === 'all') return true;
-  if (m.channel === 'mafia') return isMafiaTeam(p.role);
-  return !p.alive; // dead
+  if (m.channel === 'mafia') return p.alive && isMafiaTeam(p.role);
+  if (m.channel === 'police') return p.alive && isPoliceRole(p.role) && policeExists(room);
+  return false;
+}
+
+// Текст ошибки при попытке писать в канал (null — можно)
+function chatWriteError(room, p, channel) {
+  if (!p.alive) return 'Мёртвые могут только читать общий чат';
+  if (room.phase === 'lobby' || room.phase === 'ended') {
+    return channel === 'all' ? null : 'Сейчас этот чат недоступен';
+  }
+  if (isBlocked(room, p)) return 'Вам запрещено писать в чат до конца дня';
+  if (channel === 'all') {
+    if (room.phase === 'night') return 'Ночью в общем чате писать нельзя';
+    return null;
+  }
+  if (channel === 'mafia') {
+    if (room.phase !== 'night' || !isMafiaTeam(p.role)) return 'Чат мафии доступен только мафии ночью';
+    return null;
+  }
+  if (channel === 'police') {
+    if (!isPoliceRole(p.role) || !policeExists(room)) return 'Чат комиссара и сержанта сейчас недоступен';
+    return null;
+  }
+  return 'Неизвестный чат';
+}
+
+function daySkipCount(room) {
+  let n = 0;
+  for (const id of room.daySkip) {
+    const x = room.players.get(id);
+    if (x && x.alive && !isBlocked(room, x)) n++;
+  }
+  return n;
 }
 
 function buildState(room, p) {
   const isOver = room.phase === 'ended';
   const anon = room.settings.anonymousVote;
+  const commissar = [...room.players.values()].find((x) => x.role === 'commissar') || null;
+  const activePhase = room.phase === 'day' || room.phase === 'vote' || room.phase === 'kamikaze';
   const players = [...room.players.values()].map((x) => {
     const roleVisible =
       isOver ||
@@ -321,7 +434,8 @@ function buildState(room, p) {
       !x.alive ||
       x.id === p.id ||
       !!room.revealed[x.id] ||
-      (isMafiaTeam(p.role) && isMafiaTeam(x.role));
+      (isMafiaTeam(p.role) && isMafiaTeam(x.role)) ||
+      (p.role === 'sergeant' && x.role === 'commissar');
     return {
       id: x.id,
       name: x.name,
@@ -333,10 +447,21 @@ function buildState(room, p) {
       role: roleVisible ? x.role : null,
       voted: !!x.votedFor,
       votedFor: room.phase === 'vote' && !anon ? x.votedFor || null : null,
+      blocked: x.alive && activePhase && isBlocked(room, x),
     };
   });
 
   const cfg = room.settings;
+  let daySkip = null;
+  if (room.phase === 'day') {
+    const eligible = [...room.players.values()].filter((x) => x.alive && !isBlocked(room, x)).length;
+    daySkip = {
+      count: daySkipCount(room),
+      needed: Math.max(1, Math.floor(eligible / 2) + 1),
+      you: room.daySkip.has(p.id),
+    };
+  }
+
   return {
     type: 'state',
     roomCode: room.code,
@@ -352,7 +477,16 @@ function buildState(room, p) {
         ? null
         : Math.max(0, room.phaseEndsAt - Date.now()),
     phaseDuration:
-      room.phase === 'night' ? cfg.nightMs : room.phase === 'day' ? cfg.dayMs : room.phase === 'vote' ? VOTE_MS : null,
+      room.phase === 'night'
+        ? cfg.nightMs
+        : room.phase === 'day'
+        ? cfg.dayMs
+        : room.phase === 'vote'
+        ? VOTE_MS
+        : room.phase === 'kamikaze'
+        ? KAMIKAZE_MS
+        : null,
+    daySkip,
     you: {
       id: p.id,
       name: p.name,
@@ -360,14 +494,23 @@ function buildState(room, p) {
       alive: p.alive,
       action: p.nightAction || p.votedFor || null,
       mode: p.role === 'commissar' ? p.nightMode || null : null,
-      chatChannel: chatChannelFor(room, p),
-      checks: p.role === 'commissar' ? p.checks : [],
+      chatChannel: defaultChatChannel(room, p),
+      chatChannels: chatChannelsFor(room, p),
+      checks:
+        p.role === 'commissar' ? p.checks : p.role === 'sergeant' && commissar ? commissar.checks : [],
+      knowsCommissar:
+        p.role === 'sergeant' && commissar
+          ? { id: commissar.id, name: commissar.name, alive: commissar.alive }
+          : null,
       lastDoctorTarget: p.role === 'doctor' ? room.lastDoctorTarget : null,
       canSelfHeal: p.role === 'doctor' ? !p.selfHealUsed : false,
+      blocked: p.alive && activePhase && isBlocked(room, p),
+      clues: p.role === 'lunatic' ? p.lunaticClues : [],
+      kamikazeTurn: room.phase === 'kamikaze' && !!room.kamikaze && room.kamikaze.playerId === p.id,
     },
     players,
     log: room.log.filter((l) => !l.to || l.to === p.id).slice(-80),
-    chat: room.chat.filter((m) => canSeeChat(p, m)).slice(-80),
+    chat: room.chat.filter((m) => canSeeChat(room, p, m)).slice(-80),
   };
 }
 
@@ -386,7 +529,7 @@ function nightActors(room) {
   const hasDon = alive.some((p) => p.role === 'don');
   return alive.filter((p) => {
     if (p.role === 'mafia') return !hasDon; // при живом Доне убийство — его решение
-    return p.role === 'don' || p.role === 'doctor' || p.role === 'commissar' || p.role === 'maniac';
+    return NIGHT_ROLES.has(p.role);
   });
 }
 
@@ -397,7 +540,7 @@ function allNightDone(room) {
 
 function allVoted(room) {
   const alive = [...room.players.values()].filter((p) => p.alive);
-  return alive.length > 0 && alive.every((p) => p.votedFor);
+  return alive.length > 0 && alive.every((p) => p.votedFor || isBlocked(room, p));
 }
 
 function maybeResolveNight(room) {
@@ -440,7 +583,11 @@ function startGame(room) {
   if (cfg.don) roles.push('don');
   if (cfg.doctor) roles.push('doctor');
   if (cfg.commissar) roles.push('commissar');
+  if (cfg.sergeant) roles.push('sergeant');
+  if (cfg.prostitute) roles.push('prostitute');
   if (cfg.maniac) roles.push('maniac');
+  if (cfg.lunatic) roles.push('lunatic');
+  if (cfg.kamikaze) roles.push('kamikaze');
   while (roles.length < n) roles.push('civilian');
   shuffle(roles);
 
@@ -452,6 +599,8 @@ function startGame(room) {
     p.votedFor = null;
     p.checks = [];
     p.selfHealUsed = false;
+    p.blockedDay = null;
+    p.lunaticClues = [];
   });
 
   room.round = 1;
@@ -460,6 +609,8 @@ function startGame(room) {
   room.log = [];
   room.lastDoctorTarget = null;
   room.revealed = {};
+  room.kamikaze = null;
+  room.daySkip = new Set();
   beginNight(room);
   return {};
 }
@@ -506,14 +657,21 @@ function resolveNight(room) {
   const don = alive.find((p) => p.role === 'don');
   const doctor = alive.find((p) => p.role === 'doctor');
   const commissar = alive.find((p) => p.role === 'commissar');
+  const sergeant = alive.find((p) => p.role === 'sergeant');
   const maniac = alive.find((p) => p.role === 'maniac');
+  const prostitute = alive.find((p) => p.role === 'prostitute');
+  const lunatic = alive.find((p) => p.role === 'lunatic');
 
   // --- цель мафии ---
   let attackId = null;
+  let attackKillerId = null;
   if (don) {
     // Дон решает единолично
     const t = don.nightAction ? room.players.get(don.nightAction) : null;
-    if (t && t.alive && !isMafiaTeam(t.role)) attackId = t.id;
+    if (t && t.alive && !isMafiaTeam(t.role)) {
+      attackId = t.id;
+      attackKillerId = don.id;
+    }
   } else {
     const counts = new Map();
     for (const m of mafiaTeam) {
@@ -523,6 +681,8 @@ function resolveNight(room) {
     if (counts.size) {
       const max = Math.max(...counts.values());
       attackId = pick([...counts.entries()].filter(([, c]) => c === max).map(([id]) => id));
+      const voters = mafiaTeam.filter((m) => m.nightAction === attackId);
+      if (voters.length) attackKillerId = pick(voters).id;
     }
   }
 
@@ -556,20 +716,38 @@ function resolveNight(room) {
       } else if (!commissar.checks.some((c) => c.id === t.id)) {
         commissar.checks.push({ round: room.round, id: t.id, name: t.name, role: t.role });
         addLog(room, `🔍 Проверка: ${t.name} — ${ROLE_NAMES[t.role]}.`, commissar.id);
+        // сержант знает о проверках комиссара
+        if (sergeant) {
+          addLog(room, `🔍 Проверка комиссара: ${t.name} — ${ROLE_NAMES[t.role]}.`, sergeant.id);
+        }
       }
     }
   }
 
+  // --- проститутка ---
+  let blockTarget = null;
+  if (prostitute && prostitute.nightAction) {
+    const t = room.players.get(prostitute.nightAction);
+    if (t && t.alive && t.id !== prostitute.id) blockTarget = t;
+  }
+
+  // --- лунатик ---
+  let watchId = null;
+  if (lunatic && lunatic.nightAction) {
+    const t = room.players.get(lunatic.nightAction);
+    if (t && t.alive && t.id !== lunatic.id) watchId = t.id;
+  }
+
   // --- жертвы ночи (лечение защищает от любой ночной смерти) ---
-  const attacked = new Map();
-  const note = (id, reason) => {
+  const attacked = new Map(); // id -> [{ reason, killerId }]
+  const note = (id, reason, killerId) => {
     if (!id || id === healId) return;
     if (!attacked.has(id)) attacked.set(id, []);
-    attacked.get(id).push(reason);
+    attacked.get(id).push({ reason, killerId: killerId || null });
   };
-  note(attackId, 'mafia');
-  note(maniacId, 'maniac');
-  note(shotId, 'commissar');
+  note(attackId, 'mafia', attackKillerId);
+  note(maniacId, 'maniac', maniac ? maniac.id : null);
+  note(shotId, 'commissar', commissar ? commissar.id : null);
 
   const deadPlayers = [];
   for (const id of attacked.keys()) {
@@ -617,6 +795,51 @@ function resolveNight(room) {
     addLog(room, `🩹 Ваша цель (${room.players.get(maniacId).name}) выжила — её спас врач.`, maniac.id);
   }
 
+  // --- проститутка: блокирует голос и чат на день ---
+  if (prostitute && blockTarget) {
+    if (blockTarget.alive) {
+      blockTarget.blockedDay = room.round;
+      addLog(room, `💋 Вы навестили ${blockTarget.name}: сегодня он не сможет голосовать и писать в чат.`, prostitute.id);
+      addLog(
+        room,
+        '💋 Этой ночью вас навестила проститутка: сегодня вы не можете голосовать и писать в чат.',
+        blockTarget.id
+      );
+    } else {
+      addLog(room, `💋 Вы навестили ${blockTarget.name}, но этой ночью он погиб.`, prostitute.id);
+    }
+  }
+
+  // --- лунатик: если его цель погибла — два подозреваемых, один из них убийца ---
+  if (lunatic && watchId && deadPlayers.some((v) => v.id === watchId)) {
+    const victim = room.players.get(watchId);
+    const killers = (attacked.get(watchId) || [])
+      .map((e) => e.killerId)
+      .filter((id) => id && id !== lunatic.id);
+    if (killers.length) {
+      const killerId = pick(killers);
+      const killer = room.players.get(killerId);
+      if (killer) {
+        const taken = new Set([lunatic.id, killerId, watchId]);
+        const decoys = [...room.players.values()].filter((x) => x.alive && !taken.has(x.id));
+        const options = [{ id: killer.id, name: killer.name }];
+        if (decoys.length) {
+          const d = pick(decoys);
+          options.push({ id: d.id, name: d.name });
+        }
+        shuffle(options);
+        lunatic.lunaticClues.push({ round: room.round, victim: victim.name, options });
+        addLog(
+          room,
+          `🕯 Вы следили за ${victim.name} и видели его гибель. Убийца — один из двоих: ${options
+            .map((o) => o.name)
+            .join(' или ')}.`,
+          lunatic.id
+        );
+      }
+    }
+  }
+
   // --- передача роли Дона ---
   for (const v of deadPlayers) promoteDonIfNeeded(room, v);
 
@@ -625,14 +848,59 @@ function resolveNight(room) {
     p.nightMode = null;
   }
 
+  // --- камикадзе: после своей смерти забирает одного игрока ---
+  const deadKamikaze = deadPlayers.find((v) => v.role === 'kamikaze');
+  if (deadKamikaze && [...room.players.values()].some((x) => x.alive)) {
+    beginKamikaze(room, deadKamikaze, 'day');
+    return;
+  }
+
   if (checkWin(room)) return;
   beginDay(room);
+}
+
+function beginKamikaze(room, dead, next) {
+  clearTimeouts(room);
+  room.phase = 'kamikaze';
+  room.phaseEndsAt = Date.now() + KAMIKAZE_MS;
+  room.kamikaze = { playerId: dead.id, next };
+  addLog(room, `💥 ${dead.name} оказался камикадзе! Перед смертью он забирает с собой одного игрока…`);
+  scheduleBotKamikaze(room);
+  after(room, KAMIKAZE_MS, () => {
+    if (room.phase === 'kamikaze' && room.kamikaze) resolveKamikaze(room, null);
+  });
+  broadcast(room);
+}
+
+function resolveKamikaze(room, choice) {
+  if (room.phase !== 'kamikaze' || !room.kamikaze) return;
+  clearTimeouts(room);
+  const { next } = room.kamikaze;
+  room.kamikaze = null;
+  if (choice && choice !== 'skip') {
+    const victim = room.players.get(choice);
+    if (victim && victim.alive) {
+      victim.alive = false;
+      addLog(room, `💥 ${victim.name} уходит на тот свет вместе с камикадзе. Его роль — ${ROLE_NAMES[victim.role]}.`);
+      promoteDonIfNeeded(room, victim);
+    }
+  } else {
+    addLog(room, '💥 Камикадзе никого не забрал с собой.');
+  }
+  if (checkWin(room)) return;
+  if (next === 'day') {
+    beginDay(room);
+  } else {
+    room.round++;
+    beginNight(room);
+  }
 }
 
 function beginDay(room) {
   clearTimeouts(room);
   room.phase = 'day';
   room.phaseEndsAt = Date.now() + room.settings.dayMs;
+  room.daySkip = new Set();
   for (const p of room.players.values()) p.votedFor = null;
   const alive = [...room.players.values()].filter((p) => p.alive).length;
   addLog(room, `☀️ День ${room.round}. Живых: ${alive}. Обсуждайте!`);
@@ -646,6 +914,7 @@ function beginVote(room) {
   clearTimeouts(room);
   room.phase = 'vote';
   room.phaseEndsAt = Date.now() + VOTE_MS;
+  room.daySkip = new Set();
   for (const p of room.players.values()) p.votedFor = null;
   addLog(room, '🗳 Голосование! Выберите, кого изгнать, или воздержитесь.');
   scheduleBotVotes(room);
@@ -679,12 +948,14 @@ function resolveVote(room) {
     }
   }
 
+  let votedOut = null;
   if (top && top === 'skip' && !tie) {
     addLog(room, '⚖️ Город решил никого не изгонять.');
   } else if (top && top !== 'skip' && !tie) {
     const victim = room.players.get(top);
     if (victim && victim.alive) {
       victim.alive = false;
+      votedOut = victim;
       addLog(room, `⚖️ Город изгнал ${victim.name}. Его роль — ${ROLE_NAMES[victim.role]}.`);
       promoteDonIfNeeded(room, victim);
     }
@@ -695,6 +966,12 @@ function resolveVote(room) {
   }
 
   for (const p of room.players.values()) p.votedFor = null;
+
+  // изгнанный камикадзе успевает забрать кого-то с собой
+  if (votedOut && votedOut.role === 'kamikaze' && [...room.players.values()].some((x) => x.alive)) {
+    beginKamikaze(room, votedOut, 'night');
+    return;
+  }
 
   if (checkWin(room)) return;
   room.round++;
@@ -756,7 +1033,8 @@ function endGame(room, winner) {
 
 function scheduleBotNight(room) {
   for (const p of room.players.values()) {
-    if (!p.bot || !p.alive || p.role === 'civilian') continue;
+    if (!p.bot || !p.alive) continue;
+    if (p.role !== 'mafia' && !NIGHT_ROLES.has(p.role)) continue;
     after(room, 1500 + Math.random() * 2500, () => {
       if (room.phase !== 'night' || !p.alive) return;
       const alive = [...room.players.values()].filter((x) => x.alive);
@@ -781,6 +1059,8 @@ function scheduleBotNight(room) {
         }
       } else if (p.role === 'maniac') {
         target = pick(alive.filter((x) => x.id !== p.id));
+      } else if (p.role === 'prostitute' || p.role === 'lunatic') {
+        target = pick(alive.filter((x) => x.id !== p.id));
       }
 
       if (!target) return;
@@ -791,11 +1071,22 @@ function scheduleBotNight(room) {
   }
 }
 
+function scheduleBotKamikaze(room) {
+  const k = room.kamikaze && room.players.get(room.kamikaze.playerId);
+  if (!k || !k.bot) return;
+  after(room, 1400 + Math.random() * 800, () => {
+    if (room.phase !== 'kamikaze' || !room.kamikaze || room.kamikaze.playerId !== k.id) return;
+    const alive = [...room.players.values()].filter((x) => x.alive);
+    if (!alive.length || Math.random() < 0.15) return resolveKamikaze(room, null);
+    resolveKamikaze(room, pick(alive).id);
+  });
+}
+
 function scheduleBotVotes(room) {
   for (const p of room.players.values()) {
-    if (!p.bot || !p.alive) continue;
+    if (!p.bot || !p.alive || isBlocked(room, p)) continue;
     after(room, 1200 + Math.random() * 2500, () => {
-      if (room.phase !== 'vote' || !p.alive || p.votedFor) return;
+      if (room.phase !== 'vote' || !p.alive || p.votedFor || isBlocked(room, p)) return;
       const alive = [...room.players.values()].filter((x) => x.alive && x.id !== p.id);
       let opts = alive;
       if (isMafiaTeam(p.role)) {
@@ -933,9 +1224,10 @@ function handleMessage(ws, msg) {
     case 'chat': {
       const { room, p } = ctx(ws);
       if (!room || !p) return;
-      const ch = chatChannelFor(room, p);
-      if (!ch) {
-        send(ws, { type: 'error', message: 'Ночью переписываться могут только мафия' });
+      const channel = typeof msg.channel === 'string' ? msg.channel : 'all';
+      const err = chatWriteError(room, p, channel);
+      if (err) {
+        send(ws, { type: 'error', message: err });
         return;
       }
       const text = String(msg.text == null ? '' : msg.text)
@@ -946,15 +1238,31 @@ function handleMessage(ws, msg) {
       const now = Date.now();
       if (now - p.lastChat < 250) return;
       p.lastChat = now;
-      addChat(room, p, text, ch);
+      addChat(room, p, text, channel);
       broadcast(room);
       break;
     }
 
     case 'action': {
       const { room, p } = ctx(ws);
-      if (!room || !p || !p.alive) return;
+      if (!room || !p) return;
       const targetId = msg.targetId;
+
+      if (room.phase === 'kamikaze') {
+        if (!room.kamikaze || room.kamikaze.playerId !== p.id) {
+          return send(ws, { type: 'error', message: 'Сейчас решает камикадзе' });
+        }
+        if (targetId === 'skip') {
+          resolveKamikaze(room, null);
+          break;
+        }
+        const t = room.players.get(targetId);
+        if (!t || !t.alive || t.id === p.id) return send(ws, { type: 'error', message: 'Нельзя выбрать эту цель' });
+        resolveKamikaze(room, targetId);
+        break;
+      }
+
+      if (!p.alive) return;
 
       if (room.phase === 'night') {
         const t = room.players.get(targetId);
@@ -986,12 +1294,18 @@ function handleMessage(ws, msg) {
         } else if (p.role === 'maniac') {
           if (!t || !t.alive || targetId === p.id) return send(ws, { type: 'error', message: 'Нельзя выбрать эту цель' });
           p.nightAction = targetId;
+        } else if (p.role === 'prostitute' || p.role === 'lunatic') {
+          if (!t || !t.alive || targetId === p.id) return send(ws, { type: 'error', message: 'Нельзя выбрать эту цель' });
+          p.nightAction = targetId;
         } else {
           return send(ws, { type: 'error', message: 'Ночью у вас нет действий' });
         }
         broadcast(room);
         maybeResolveNight(room);
       } else if (room.phase === 'vote') {
+        if (isBlocked(room, p)) {
+          return send(ws, { type: 'error', message: 'Вас лишили права голоса до конца дня' });
+        }
         if (targetId === 'skip') {
           p.votedFor = 'skip';
         } else {
@@ -1003,6 +1317,26 @@ function handleMessage(ws, msg) {
         }
         broadcast(room);
         maybeResolveVote(room);
+      }
+      break;
+    }
+
+    case 'skipDay': {
+      const { room, p } = ctx(ws);
+      if (!room || !p || !p.alive || room.phase !== 'day') return;
+      if (isBlocked(room, p)) {
+        send(ws, { type: 'error', message: 'Вас лишили права голоса до конца дня' });
+        return;
+      }
+      if (room.daySkip.has(p.id)) return;
+      room.daySkip.add(p.id);
+      const eligible = [...room.players.values()].filter((x) => x.alive && !isBlocked(room, x)).length;
+      const needed = Math.max(1, Math.floor(eligible / 2) + 1);
+      if (daySkipCount(room) >= needed) {
+        addLog(room, '⏭ Игроки решили закончить обсуждение досрочно.');
+        beginVote(room);
+      } else {
+        broadcast(room);
       }
       break;
     }
@@ -1040,7 +1374,7 @@ function handleLeave(ws) {
 
   ensureHost(room);
 
-  if (room.phase !== 'ended' && p.alive) {
+  if (room.phase !== 'ended' && room.phase !== 'kamikaze' && p.alive) {
     p.alive = false;
     p.nightAction = null;
     p.nightMode = null;
